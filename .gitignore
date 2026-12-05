@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+_wfp_backups/
+_txt/
+export/
+*.wfp
+!examples/*.wfp
+clips/
+voice/
+music/
+fonts/
+*.mp4
+*.mov
+*.wav
+*.mp3

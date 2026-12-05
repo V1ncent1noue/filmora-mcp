@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "filmora": {
+      "command": "python",
+      "args": ["path/to/filmora-mcp/filmora_mcp/server.py"]
+    }
+  }
+}

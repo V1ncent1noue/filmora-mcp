@@ -1,0 +1,37 @@
+{
+  "name": "sample-video",
+  "project_dir": ".",
+  "base_project": "base.wfp",
+  "canvas": {
+    "width": 1080,
+    "height": 1920,
+    "fps": 24
+  },
+  "style": "house",
+  "font_file": "fonts/your-font.ttf",
+  "title_item": "Title 27",
+  "transition_name": "video:Dissolve",
+  "ffmpeg_transition": "fade",
+  "scenes": [
+    { "file": "clips/clip-1.mp4", "in": 0, "out": 4.0 },
+    { "file": "clips/clip-2.mp4", "in": 0.5, "out": 5.0 },
+    { "file": "clips/clip-3.mp4", "in": 0, "out": 4.5 }
+  ],
+  "transitions": [0.5, 0.5],
+  "voice": "voice/voice-over.wav",
+  "music": {
+    "file": "music/background.mp3",
+    "start": 0,
+    "in": 0,
+    "out": 12.0,
+    "gain": 0.1,
+    "fade": 2.0
+  },
+  "lufs": -14,
+  "captions": [
+    { "start": 0.0, "end": 2.5, "text": "Your opening line", "role": "hook" },
+    { "start": 2.8, "end": 6.0, "text": "A caption of\rtwo short lines", "role": "caption" },
+    { "start": 6.3, "end": 9.5, "text": "Another caption", "role": "caption" },
+    { "start": 9.8, "end": 12.0, "text": "\"A closing quote\"", "role": "quote" }
+  ]
+}

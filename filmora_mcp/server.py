@@ -12,7 +12,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import filmora_wfp as fw  # noqa: E402
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 CATALOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "catalog.json")
 P = {"type": "string", "description": "Full path of the .wfp project file"}
@@ -34,12 +34,38 @@ def expand_env(text):
     return text
 
 
-def load_catalog():
-    cat = {"transitions": {}, "items": {}}
+def load_catalog(expand=True):
+    cat = {"transitions": {}, "items": {}, "audio_effects": {}, "animations": {}}
     if os.path.exists(CATALOG):
         with open(CATALOG, encoding="utf-8") as f:
-            cat.update(json.loads(expand_env(f.read())))
+            text = f.read()
+        cat.update(json.loads(expand_env(text) if expand else text))
     return cat
+
+
+def save_catalog(cat):
+    """Write the catalog with this machine's folders turned back into ${APPDATA}-style names."""
+    text = json.dumps(cat, ensure_ascii=False, separators=(",", ":"))
+    for name in ("LOCALAPPDATA", "APPDATA", "USERPROFILE"):
+        value = os.environ.get(name)
+        if value and len(value) > 3:
+            fwd = value.replace("\\", "/")
+            for form in (fwd, json.dumps(value)[1:-1], json.dumps(json.dumps(value)[1:-1])[1:-1]):
+                text = text.replace(form, "${%s}" % name)
+    with open(CATALOG, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def find_named(group, name, what):
+    entries = load_catalog()[group]
+    for k in entries:
+        if k.lower() == name.lower():
+            return entries[k]
+    close = [k for k in entries if name.lower() in k.lower()]
+    if len(close) == 1:
+        return entries[close[0]]
+    raise fw.WfpError("%r is not a known %s. Known: %s. To add one, apply it once in Filmora by hand, save, and run "
+                      "filmora_harvest_catalog on that project." % (name, what, ", ".join(sorted(entries)) or "none"))
 
 
 def find_item(name):
@@ -185,19 +211,54 @@ def t_transition(a):
 def t_harvest(a):
     p = fw.Project(a["project"])
     found, items = p.harvest_transitions(), p.harvest_items()
-    cat = load_catalog()
+    audio_fx, animations = p.harvest_extras()
+    cat = load_catalog(expand=False)
     cat["transitions"].update(found)
     cat["items"].update(items)
-    with open(CATALOG, "w", encoding="utf-8") as f:
-        json.dump(cat, f, ensure_ascii=False, separators=(",", ":"))
-    return {"added_transitions": sorted(found), "added_items": {k: v["kind"] for k, v in items.items()}}
+    cat["audio_effects"].update(audio_fx)
+    cat["animations"].update(animations)
+    save_catalog(cat)
+    return {"added_transitions": sorted(found), "added_items": {k: v["kind"] for k, v in items.items()},
+            "added_audio_effects": sorted(audio_fx), "added_animations": sorted(animations)}
 
 
 def t_catalog(a):
     cat = load_catalog()
     return {"text_styles": cat.get("text_styles", {}), "default_text_style": cat.get("default_text_style"),
             "transitions": sorted(k.split(":", 1)[1] for k in cat["transitions"] if k.startswith("video:")),
-            "items": {k: {"kind": v["kind"], "default_length_s": fw.to_seconds(v["length"])} for k, v in sorted(cat["items"].items())}}
+            "items": {k: {"kind": v["kind"], "default_length_s": fw.to_seconds(v["length"])} for k, v in sorted(cat["items"].items())},
+            "audio_effects": sorted(cat["audio_effects"]),
+            "animations": {k: v["which"] for k, v in sorted(cat["animations"].items())},
+            "blend_modes": "Multiply is confirmed; other Filmora blend names are passed through as typed"}
+
+
+def t_set_audio(a):
+    return edit(a, lambda p: p.set_audio(a["track"], a["clip"], a.get("volume_db"), a.get("denoise")))
+
+
+def t_set_look(a):
+    return edit(a, lambda p: p.set_look(a["track"], a["clip"], a.get("scale"), a.get("pos_x"), a.get("pos_y"),
+                                        a.get("rotation"), a.get("opacity"), a.get("blend_mode")))
+
+
+def t_keyframes(a):
+    return edit(a, lambda p: p.set_keyframes(a["track"], a["clip"], a["property"], a.get("points"), a.get("clear", False)))
+
+
+def t_audio_effect(a):
+    def fn(p):
+        if a.get("remove"):
+            return p.add_audio_effect(a["track"], a["clip"], remove=True)
+        return p.add_audio_effect(a["track"], a["clip"], find_named("audio_effects", a["name"], "audio effect"), a.get("level"))
+    return edit(a, fn)
+
+
+def t_animation(a):
+    def fn(p):
+        if a.get("remove"):
+            return p.set_animation(a["track"], a["clip"], remove=True)
+        return p.set_animation(a["track"], a["clip"], find_named("animations", a["name"], "animation"))
+    return edit(a, fn)
 
 
 def t_add_item(a):
@@ -270,9 +331,27 @@ TOOLS = [
              "duration_s": {"type": "number"}, "track": T, "text": {"type": "string"},
              "role": {"type": "string", "enum": ["caption", "hook", "quote"], "description": "With text: which size and height of the house style to use. Default caption."}},
             ["project", "name"]), t_add_item),
-    ("filmora_harvest_catalog", "Save every Filmora library item (titles, effects, filters, elements, stock music) and transition used in a hand-made project into the catalog, so they can be added to other projects by name.",
+    ("filmora_set_audio", "Set a clip's volume in dB (0 = as recorded, -6 = half as loud, -20 = quiet background) and Filmora's AI denoise strength (0-100, 0 = off). Works on an audio clip or on a video clip's own sound.",
+     schema({"project": P, "track": T, "clip": C, "volume_db": {"type": "number"}, "denoise": {"type": "number"}},
+            ["project", "track", "clip"]), t_set_audio),
+    ("filmora_set_look", "Set the fixed size, place, rotation, opacity and blend mode of a video, image or title clip. scale is percent (100 = unchanged); pos_x and pos_y run 0-1 across the canvas with 0.5 the centre; rotation is degrees; opacity 0-100; blend_mode is a Filmora blend name such as Multiply, or Normal.",
+     schema({"project": P, "track": T, "clip": C, "scale": {"type": "number"}, "pos_x": {"type": "number"},
+             "pos_y": {"type": "number"}, "rotation": {"type": "number"}, "opacity": {"type": "number"},
+             "blend_mode": {"type": "string"}}, ["project", "track", "clip"]), t_set_look),
+    ("filmora_set_keyframes", "Animate one property of a video, image or title clip with keyframes: a slow zoom, a pan, a spin or a fade. points is a list of [seconds from the clip's start, value]; the value moves in a straight line between points. Example slow zoom on a 5 s clip: property scale, points [[0,100],[5,115]]. clear=true removes the animation.",
+     schema({"project": P, "track": T, "clip": C,
+             "property": {"type": "string", "enum": ["scale", "pos_x", "pos_y", "rotation", "opacity"]},
+             "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}},
+             "clear": {"type": "boolean"}}, ["project", "track", "clip", "property"]), t_keyframes),
+    ("filmora_add_audio_effect", "Put one of Filmora's audio effects from the catalog (for example a reverb: Lobby, Big Room) on a clip's sound. level is the effect's strength as Filmora shows it (1-10). remove=true takes every audio effect off the clip.",
+     schema({"project": P, "track": T, "clip": C, "name": {"type": "string"}, "level": {"type": "integer"},
+             "remove": {"type": "boolean"}}, ["project", "track", "clip"]), t_audio_effect),
+    ("filmora_set_animation", "Give a video, image or title clip one of Filmora's motion animations from the catalog by name (for example Wham! (in)). remove=true takes animations off the clip.",
+     schema({"project": P, "track": T, "clip": C, "name": {"type": "string"}, "remove": {"type": "boolean"}},
+            ["project", "track", "clip"]), t_animation),
+    ("filmora_harvest_catalog", "Save every Filmora library item (titles, effects, filters, elements, stock music), transition, audio effect and motion animation used in a hand-made project into the catalog, so they can be added to other projects by name.",
      {"type": "object", "properties": {"project": P}, "required": ["project"]}, t_harvest),
-    ("filmora_list_catalog", "List the transitions and Filmora library items that can be added by name.",
+    ("filmora_list_catalog", "List the transitions, Filmora library items, audio effects and motion animations that can be added by name.",
      {"type": "object", "properties": {}}, t_catalog),
 ]
 HANDLERS = {name: fn for name, _, _, fn in TOOLS}

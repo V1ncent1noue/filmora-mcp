@@ -18,7 +18,10 @@ Decoded on **Filmora 16.0.16.22973** (Windows).
 - **Add media Filmora has never imported**: MP4/MOV with sound, WAV, MP3, PNG,
   JPG, each on a new or existing track.
 - **Add Filmora's own library items by name**: titles, filters, effects,
-  elements, stock music, harvested from a project you made by hand.
+  elements, stock music, audio effects and motion animations, harvested from a
+  project you made by hand.
+- **Animate and mix**: keyframed zooms, pans, rotation and opacity, blend
+  modes, clip volume in dB.
 - **Check a project** for the faults a viewer actually notices: two captions at
   once, captions too long, a scene change under a caption.
 - **The factory**: one JSON spec builds both the editable `.wfp` and the MP4 to
@@ -39,7 +42,7 @@ Decoded on **Filmora 16.0.16.22973** (Windows).
 ## Installation
 
 ```bash
-git clone https://github.com/V1ncent1noue/filmora-mcp.git
+git clone https://github.com/<you>/filmora-mcp.git
 cd filmora-mcp
 python filmora_mcp/server.py --help    # a quick check that it starts
 ```
@@ -51,7 +54,7 @@ There is nothing to build.
 ### Claude Code
 
 ```bash
-claude mcp add filmora -- python "path/to/filmora-mcp/filmora_mcp/server.py"
+claude mcp add filmora -- python "C:\path\to\filmora-mcp\filmora_mcp\server.py"
 ```
 
 ### Claude Desktop
@@ -64,7 +67,7 @@ Add this to `%APPDATA%\Claude\claude_desktop_config.json` (there is a copy in
   "mcpServers": {
     "filmora": {
       "command": "python",
-      "args": ["path/to/filmora-mcp/filmora_mcp/server.py"]
+      "args": ["C:\\path\\to\\filmora-mcp\\filmora_mcp\\server.py"]
     }
   }
 }
@@ -98,6 +101,11 @@ paste the file's contents into your own instructions.
 | `filmora_add_audio` | add a WAV or MP3 (voice-over, music) to an audio track |
 | `filmora_add_image` | add a PNG or JPG as a still for a number of seconds |
 | `filmora_set_transition` | change, remove or copy the transition after a clip |
+| `filmora_set_audio` | a clip's volume in dB, and AI denoise strength |
+| `filmora_set_look` | fixed scale, position, rotation, opacity and blend mode |
+| `filmora_set_keyframes` | animate scale, position, rotation or opacity: slow zooms, pans, fades |
+| `filmora_add_audio_effect` | put a Filmora audio effect (reverbs and the like) on a clip |
+| `filmora_set_animation` | give a clip one of Filmora's motion animations |
 | `filmora_add_item` | add a Filmora library item from the catalog by name |
 | `filmora_harvest_catalog` | learn every item and transition used in a project |
 | `filmora_list_catalog` | list what can be added by name |
@@ -108,15 +116,15 @@ Every tool takes `project` (the full path of the `.wfp`); editing tools take
 ### Example
 
 ```json
-{ "project": "path/to/my video.wfp", "track": 4, "index": 0,
-  "text": "Your opening line", "font_size": 82, "outline": 5, "pos_y": 0.42 }
+{ "project": "D:\\Videos\\my video.wfp", "track": 4, "index": 0,
+  "text": "Are you okay?", "font_size": 82, "outline": 5, "pos_y": 0.42 }
 ```
 
 ## The factory
 
 A spec file holds everything about one video: scenes and their trims,
 transitions, voice-over, music and captions. See
-`examples/sample-video.json`.
+`examples/are-you-okay.json`.
 
 ```bash
 # 1. caption windows that sit exactly on the voice
@@ -192,8 +200,8 @@ Windows write it with forward slashes.
 
 ## Contributing
 
-Pull requests are welcome, in particular for keyframes, speed changes, clip
-volume and fades, and for other Filmora versions. Say which Filmora version you
+Pull requests are welcome, in particular for speed changes, audio fades, crop,
+curved (eased) keyframes, and other Filmora versions. Say which Filmora version you
 tested on.
 
 ## License

@@ -62,8 +62,32 @@ mtime loads fine, as does a stale `speedParam` MD5 and no row at all in
 `mediainfo.db`. Listing a new file in `medias_info.json` is optional; the library
 lists it anyway.
 
+## Clip properties
+- **Volume**: the `audio/effect/volume` effect in the `BasicFollow` chain takes a
+  `VolumeGain` parameter in dB (`paramType` 2). No parameter means 0 dB.
+  `LoudnessGainEnable` + `LoudnessGain` is Filmora's auto-normalise.
+- **Audio effects** (reverbs and so on) are entries in the audio clip's `Effect`
+  chain, with `Type` and `Level` parameters and the catalog JSON in userData 12.
+- **Denoise**: `enableV3Denoise`, `denoiseV3Strength` and a `CacheAlg` entry on
+  the audio clip.
+- **Transform**: the `video/effect/transform` effect holds `Scale_x`, `Scale_y`
+  (percent), `Position_x`, `Position_y` (0-1, 0.5 = centre) and `Rotation`.
+- **Keyframes**: once a clip is animated, the transform effect gains a
+  `paramMapList` with one entry per parameter. Each holds a JSON string of
+  `keyframeSets`: `_time` in **source seconds** (the clip's `inPoint` plus the
+  offset; stills start at 3600), `_value`, `Interpolation` 1, and
+  `_leftDerivative` / `_rightDerivative` equal to the straight-line slope to the
+  neighbouring keyframe, omitted when it is zero. Unanimated parameters hold a
+  single keyframe at the clip's start. The library reproduces Filmora's strings
+  byte for byte, except the trailing `MD5`, which could not be reproduced.
+- **Opacity and blend mode** live in `pipBuf` (a JSON string; `pipBufSize` is its
+  byte count plus one): `Opacity` 0-100, `BlendMode` 0 or a name such as
+  `"Multiply"`, and `OpacityKeyFrame`, whose `_time` is in source **ticks**.
+- **Motion animation**: `inAnimation` on the clip (`name`, `stringParam`, catalog
+  JSON), mirrored by the name in userData 13011.
+
 ## What is not decoded
-Keyframes, speed changes, clip volume and fades, crop and zoom values, and
+Speed changes, audio fade handles, crop values, eased keyframe curves, and
 Filmora's Stylize presets. Text box auto-size and colour byte order are used but
 not proven on every build.
 

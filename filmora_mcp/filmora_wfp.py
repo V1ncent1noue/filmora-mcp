@@ -31,6 +31,7 @@ TRACK_VIDEO, TRACK_AUDIO = 1, 2
 CLIP_VIDEO, CLIP_AUDIO, CLIP_TEXT, CLIP_TITLE, CLIP_EFFECT = 1, 2, 4, 7, 8
 
 UD_GUID, UD_MEDIA_ID, UD_NAME, UD_RESOURCE = 3, 10, 50, 12
+UD_ANIM_IN, UD_ANIM_OUT = 13011, 13012   # motion animation names (13012 is a guess: only "in" was seen)
 
 
 class WfpError(Exception):
@@ -221,6 +222,7 @@ class Project:
                     d["type"] = "image"
                 if c["type"] == CLIP_TITLE:
                     d["texts"] = [self._script(x).get("Text") for x in self._text_clips(c)]
+                d.update(self.clip_properties(c))
                 tr_after = c.get("postTransition")
                 if tr_after:
                     d["transition_after"] = {"name": tr_after.get("display"),
@@ -577,6 +579,13 @@ class Project:
                 for c in tr["clipList"]:
                     if c.get("sourceUuid") == res["sourceUuid"] and ud_text(c, UD_MEDIA_ID):
                         media_id = ud_text(c, UD_MEDIA_ID)
+            if media_id is None:   # the resource is known but no clip on the timeline uses it any more
+                lib = self._read(self.medias_name).decode("utf-8")
+                mm = re.search(r'"download_url":%s,"id":("[^"]+")' % re.escape(json.dumps(norm, ensure_ascii=False)), lib)
+                if mm:
+                    media_id = json.loads(mm.group(1))
+                else:
+                    media_id = new_guid()
             v_len = res["vidStreamInfo"][0]["streamLength"]
         in_t = 0 if source_in_s is None else to_ticks(source_in_s)
         out_t = v_len if source_out_s is None else min(to_ticks(source_out_s), v_len)
@@ -972,6 +981,324 @@ class Project:
             self._realign_transitions(ti)
 
     # ---------- self check ----------
+    # ---------- clip properties: volume, transform, opacity, keyframes, animation ----------
+    TRANSFORM_PROPS = {"scale": ("Scale_x", "Scale_y"), "pos_x": ("Position_x",), "pos_y": ("Position_y",),
+                       "rotation": ("Rotation",)}
+    TRANSFORM_DEFAULTS = [("Scale_y", 3, 100.0), ("Rotation", 3, 0.0), ("BlurSamples", 5, 16), ("Position_y", 3, 0.5),
+                          ("ShutterPhase", 3, -90.0), ("Scale_x", 3, 100.0), ("ShutterAngle", 3, 180.0),
+                          ("Position_x", 3, 0.5), ("LeftBottom", 3, 0.0), ("RightBottom", 3, 0.0),
+                          ("LeftTop", 3, 0.0), ("RightTop", 3, 0.0)]
+
+    @staticmethod
+    def _find_fx(c, fx_id):
+        for chain in c.get("effectChainList", []):
+            for fx in chain["effectList"]:
+                if fx.get("id") == fx_id:
+                    return fx
+        return None
+
+    @staticmethod
+    def _param(fx, name, value=None, ptype=3, remove=False):
+        """Read, set or remove one named parameter of an effect."""
+        plist = fx.setdefault("paramList", [])
+        for i, p in enumerate(plist):
+            if p["name"] == name:
+                if remove:
+                    del plist[i]
+                    return None
+                if value is not None:
+                    p["fxParam"]["unValue"] = value
+                return p["fxParam"]["unValue"]
+        if value is not None and not remove:
+            plist.append({"fxParam": {"paramType": ptype, "unValue": value}, "name": name})
+        return value
+
+    @staticmethod
+    def _peek(fx, name):
+        for p in fx.get("paramList", []):
+            if p["name"] == name:
+                return p["fxParam"]["unValue"]
+        return None
+
+    def _audio_of(self, track, index):
+        """The clip that carries the sound: the clip itself, or a video clip's linked audio."""
+        c = self.clip(track, index)
+        if c["type"] == CLIP_AUDIO:
+            return c
+        for ti, ci in self.linked(track, index):
+            other = self.clip(ti, ci)
+            if other["type"] == CLIP_AUDIO:
+                return other
+        raise WfpError("Clip %s on track %s has no sound" % (index, track))
+
+    def set_audio(self, track, index, volume_db=None, denoise=None):
+        """Clip volume in dB (0 = unchanged, -6 = half as loud) and Filmora's AI denoise strength (0-100, 0 = off)."""
+        c = self._audio_of(track, index)
+        if volume_db is not None:
+            fx = self._find_fx(c, "audio/effect/volume")
+            if fx is None:
+                raise WfpError("This clip has no volume control")
+            if not -100.0 <= float(volume_db) <= 20.0:
+                raise WfpError("volume_db must be between -100 and 20")
+            self._param(fx, "LoudnessGainEnable", remove=True)   # auto-normalise would fight a fixed volume
+            self._param(fx, "LoudnessGain", remove=True)
+            if float(volume_db) == 0.0:
+                self._param(fx, "VolumeGain", remove=True)
+            else:
+                self._param(fx, "VolumeGain", float(volume_db), ptype=2)
+            if not fx["paramList"]:
+                del fx["paramList"]
+        if denoise is not None:
+            if not 0 <= float(denoise) <= 100:
+                raise WfpError("denoise must be between 0 and 100")
+            if float(denoise) == 0:
+                c.pop("enableV3Denoise", None)
+                c.pop("CacheAlg", None)
+                c["denoiseV3Strength"] = 50.0
+            else:
+                c["enableV3Denoise"] = True
+                c["denoiseV3Strength"] = float(denoise)
+                c["CacheAlg"] = [{"cache_mode": 0, "id": "AudioDenoiseCache",
+                                  "params": [{"fxParam": {"paramType": 5, "unValue": 50}, "name": "AudioDenoiseAttenlimdb"}],
+                                  "status": 1, "version": 1}]
+        return self.clip_properties(c)
+
+    def _visual(self, track, index):
+        c = self.clip(track, index)
+        if c["type"] not in (CLIP_VIDEO, CLIP_TITLE) or "pipBuf" not in c:
+            raise WfpError("Clip %s on track %s is not a video, image or title" % (index, track))
+        fx = self._find_fx(c, "video/effect/transform")
+        if fx is None:
+            raise WfpError("This clip has no transform control")
+        return c, fx
+
+    @staticmethod
+    def _pip(c, **changes):
+        pip = json.loads(c["pipBuf"])
+        if changes:
+            pip.update(changes)
+            c["pipBuf"] = json.dumps(pip, separators=(",", ":"), ensure_ascii=False)
+            c["pipBufSize"] = len(c["pipBuf"].encode("utf-8")) + 1
+        return pip
+
+    @staticmethod
+    def _keyed(fx):
+        return {m["name"] for m in fx.get("paramMapList", [])
+                if len(json.loads(m["keyFrame"]["parameter"])["keyframeSets"]) > 1}
+
+    def set_look(self, track, index, scale=None, pos_x=None, pos_y=None, rotation=None, opacity=None, blend_mode=None):
+        """Fixed size, place, rotation, opacity and blend mode of a video, image or title clip.
+
+        scale is percent (100 = as is). pos_x / pos_y run 0-1 across the canvas, 0.5 = centre.
+        """
+        c, fx = self._visual(track, index)
+        keyed = self._keyed(fx)
+        for prop, value in (("scale", scale), ("pos_x", pos_x), ("pos_y", pos_y), ("rotation", rotation)):
+            if value is None:
+                continue
+            for name in self.TRANSFORM_PROPS[prop]:
+                if name in keyed:
+                    raise WfpError("%s is animated with keyframes on this clip; change the keyframes, or clear them first" % prop)
+                self._param(fx, name, float(value), ptype=3)
+                for m in fx.get("paramMapList", []):
+                    if m["name"] == name:
+                        m["keyFrame"]["parameter"] = self._keyframe_json([(to_seconds(c["inPoint"]), float(value))])
+        if opacity is not None:
+            if not 0 <= float(opacity) <= 100:
+                raise WfpError("opacity must be between 0 and 100")
+            pip = self._pip(c)
+            if "OpacityKeyFrame" in pip and len(json.loads(pip["OpacityKeyFrame"])["keyframeSets"]) > 1:
+                raise WfpError("opacity is animated with keyframes on this clip; change the keyframes, or clear them first")
+            self._pip(c, Opacity=float(opacity))
+        if blend_mode is not None:
+            self._pip(c, BlendMode=0 if blend_mode.lower() in ("normal", "none", "") else blend_mode)
+        return self.clip_properties(c)
+
+    @staticmethod
+    def _num(v):
+        """Numbers the way Filmora prints them inside keyframe strings."""
+        if isinstance(v, int):
+            return str(v)
+        text = repr(float(v))
+        return text if round(v, 6) == v and "e" not in text else "%.8f" % v
+
+    def _keyframe_json(self, points, time_fmt=None, ptype0=True):
+        """points: [(time, value)] already in the clip's own time base, sorted."""
+        tf = time_fmt or self._num
+        sets = []
+        for i, (t, v) in enumerate(points):
+            part = '{"_time": %s,"Interpolation": 1,"_value": %s' % (tf(t), self._num(v))
+            if i > 0:
+                t0, v0 = points[i - 1]
+                slope = (v - v0) / (t - t0)
+                if slope:
+                    part += ',"_leftDerivative": %s' % self._num(round(slope, 8))
+            if i + 1 < len(points):
+                t1, v1 = points[i + 1]
+                slope = (v1 - v) / (t1 - t)
+                if slope:
+                    part += ',"_rightDerivative": %s' % self._num(round(slope, 8))
+            sets.append(part + "}")
+        body = ",".join(sets)
+        head = '{"Version": 3,"ParameterType": 0,' if ptype0 else '{"Version": 3,"ParameterType": 1,"_minVal": -100,"_maxVal": 100,"_baseRatio": 1,'
+        return '%s"keyframeSets": [%s],"MD5":"%s"}' % (head, body, hashlib.md5(body.encode("utf-8")).hexdigest())
+
+    def set_keyframes(self, track, index, prop, points=None, clear=False):
+        """Animate scale, pos_x, pos_y, rotation or opacity over time.
+
+        points: [[seconds from the clip's start, value], ...]; values move in straight lines between them.
+        clear=True removes the animation and keeps the first value.
+        """
+        c, fx = self._visual(track, index)
+        if prop not in self.TRANSFORM_PROPS and prop != "opacity":
+            raise WfpError("prop must be one of: scale, pos_x, pos_y, rotation, opacity")
+        length = to_seconds(c["tlEnd"] - c["tlBegin"])
+        pts = sorted((float(t), float(v)) for t, v in (points or []))
+        if not clear:
+            if len(pts) < 2:
+                raise WfpError("Give at least two points, each [seconds from the clip's start, value]")
+            if pts[0][0] < 0 or pts[-1][0] > length + 1e-6:
+                raise WfpError("Keyframe times must lie inside the clip (0 to %.2f s)" % length)
+            if len({t for t, _ in pts}) != len(pts):
+                raise WfpError("Two keyframes share the same time")
+        start = to_seconds(c["inPoint"])
+        if prop == "opacity":
+            if clear:
+                first = json.loads(self._pip(c).get("OpacityKeyFrame", '{"keyframeSets": []}'))["keyframeSets"]
+                value = first[0]["_value"] if first else self._pip(c)["Opacity"]
+                self._pip(c, Opacity=float(value),
+                          OpacityKeyFrame='{"Version": 3,"ParameterType": 0,"keyframeSets": [],"MD5":"d41d8cd98f00b204e9800998ecf8427e"}')
+            else:
+                ticks = [(float(c["inPoint"] + to_ticks(t)), v) for t, v in pts]
+                self._pip(c, Opacity=float(pts[0][1]),
+                          OpacityKeyFrame=self._keyframe_json(ticks, time_fmt=lambda t: "%d.0" % t))
+            return self.clip_properties(c)
+        # Filmora lists every transform parameter once a clip is animated: fixed ones hold a single keyframe.
+        maps = {m["name"]: m for m in fx.get("paramMapList", [])}
+        for name, ptype, default in self.TRANSFORM_DEFAULTS:
+            current = self._peek(fx, name)
+            if current is None:
+                current = default
+                self._param(fx, name, default, ptype=ptype)
+            if name not in maps:
+                maps[name] = {"key": ptype, "keyFrame": {"parameter": self._keyframe_json([(start, current)], ptype0=(ptype == 3))},
+                              "name": name}
+        for name in self.TRANSFORM_PROPS[prop]:
+            if clear:
+                first = json.loads(maps[name]["keyFrame"]["parameter"])["keyframeSets"][0]["_value"]
+                maps[name]["keyFrame"]["parameter"] = self._keyframe_json([(start, first)])
+                self._param(fx, name, float(first))
+            else:
+                maps[name]["keyFrame"]["parameter"] = self._keyframe_json([(start + t, v) for t, v in pts])
+                self._param(fx, name, float(pts[0][1]))
+        order = ["ShutterPhase", "Scale_y", "ShutterAngle", "Rotation", "LeftTop", "BlurSamples", "LeftBottom",
+                 "Position_y", "Scale_x", "Position_x", "RightBottom", "RightTop"]   # the order Filmora writes
+        fx["paramMapList"] = [maps[n] for n in order] + [m for n, m in maps.items() if n not in order]
+        if not self._keyed(fx):
+            del fx["paramMapList"]            # nothing animated any more
+        return self.clip_properties(c)
+
+    def harvest_extras(self):
+        """Audio effects (reverbs and the like) and motion animations used in this project, for the catalog."""
+        audio_fx, animations = {}, {}
+        for tr in self.tracks():
+            for c in tr["clipList"]:
+                for chain in c.get("effectChainList", []):
+                    if chain["name"] == "Effect" and c["type"] == CLIP_AUDIO:
+                        for fx in chain["effectList"]:
+                            audio_fx[ud_text(fx, UD_NAME) or fx.get("display")] = copy.deepcopy(fx)
+                for which in ("inAnimation", "outAnimation"):
+                    a = c.get(which)
+                    if a:
+                        animations[a["name"]] = {"which": "in" if which == "inAnimation" else "out", "animation": copy.deepcopy(a)}
+        return audio_fx, animations
+
+    def add_audio_effect(self, track, index, entry=None, level=None, remove=False):
+        """Put one of Filmora's audio effects (from the catalog) on a clip's sound, or remove all of them."""
+        c = self._audio_of(track, index)
+        chain = next((ch for ch in c["effectChainList"] if ch["name"] == "Effect"), None)
+        if chain is None:
+            raise WfpError("This clip cannot hold audio effects")
+        if remove:
+            chain["effectList"] = []
+            return self.clip_properties(c)
+        fx = copy.deepcopy(entry)
+        fx["thisUId"] = new_uid()
+        if level is not None:
+            if self._peek(fx, "Level") is None:
+                raise WfpError("This effect has no level setting")
+            self._param(fx, "Level", int(level))
+        chain["effectList"] = [e for e in chain["effectList"] if e.get("id") != fx.get("id")] + [fx]
+        return self.clip_properties(c)
+
+    def set_animation(self, track, index, entry=None, remove=False):
+        """Give a video, image or title clip one of Filmora's motion animations (from the catalog)."""
+        c, _ = self._visual(track, index)
+        if remove:
+            for which in ("inAnimation", "outAnimation"):
+                c.pop(which, None)
+            c["userData"] = [u for u in c.get("userData", []) if u["key"] not in (UD_ANIM_IN, UD_ANIM_OUT)]
+            return self.clip_properties(c)
+        if entry.get("which", "in") != "in":
+            raise WfpError("Only 'in' animations are decoded so far")
+        c["inAnimation"] = copy.deepcopy(entry["animation"])
+        ud_set(c, UD_ANIM_IN, entry["animation"]["name"].encode("utf-8"))
+        return self.clip_properties(c)
+
+    def clip_properties(self, c):
+        """Volume, effects, transform, opacity, blend and animation of one clip, in plain words."""
+        out = {}
+        if c["type"] == CLIP_AUDIO:
+            vol = self._find_fx(c, "audio/effect/volume")
+            if vol is not None:
+                gain = self._peek(vol, "VolumeGain")
+                if gain:
+                    out["volume_db"] = round(gain, 2)
+                if self._peek(vol, "LoudnessGainEnable"):
+                    out["auto_normalize"] = True
+            if c.get("enableV3Denoise"):
+                out["denoise"] = round(c.get("denoiseV3Strength", 0), 1)
+            fxs = []
+            for ch in c.get("effectChainList", []):
+                if ch["name"] == "Effect":
+                    for fx in ch["effectList"]:
+                        d = {"name": ud_text(fx, UD_NAME) or fx.get("display")}
+                        if self._peek(fx, "Level") is not None:
+                            d["level"] = self._peek(fx, "Level")
+                        fxs.append(d)
+            if fxs:
+                out["audio_effects"] = fxs
+            return out
+        fx = self._find_fx(c, "video/effect/transform")
+        if fx is not None and c["type"] != CLIP_TEXT:
+            keyed = {}
+            for m in fx.get("paramMapList", []):
+                sets = json.loads(m["keyFrame"]["parameter"])["keyframeSets"]
+                if len(sets) > 1:
+                    keyed[m["name"]] = [[round(k["_time"] - to_seconds(c["inPoint"]), 3), k["_value"]] for k in sets]
+            for prop, names in self.TRANSFORM_PROPS.items():
+                if names[0] in keyed:
+                    out.setdefault("keyframes", {})[prop] = keyed[names[0]]
+                else:
+                    v = self._peek(fx, names[0])
+                    default = {"scale": 100.0, "pos_x": 0.5, "pos_y": 0.5, "rotation": 0.0}[prop]
+                    if v is not None and v != default:
+                        out[prop] = round(v, 4)
+        if "pipBuf" in c:
+            pip = json.loads(c["pipBuf"])
+            if pip.get("Opacity", 100.0) != 100.0:
+                out["opacity"] = pip["Opacity"]
+            if pip.get("BlendMode"):
+                out["blend_mode"] = pip["BlendMode"]
+            if pip.get("OpacityKeyFrame"):
+                sets = json.loads(pip["OpacityKeyFrame"])["keyframeSets"]
+                if len(sets) > 1:
+                    out.setdefault("keyframes", {})["opacity"] = [[round(to_seconds(k["_time"] - c["inPoint"]), 3), k["_value"]] for k in sets]
+        for which in ("inAnimation", "outAnimation"):
+            if c.get(which):
+                out["animation_" + which[:-9]] = c[which]["name"]
+        return out
+
     def check(self):
         """Faults that a viewer would see. Run it after every build."""
         bad = []

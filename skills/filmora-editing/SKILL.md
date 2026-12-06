@@ -31,6 +31,11 @@ whole video from one spec file.
 | add media Filmora has never seen | `filmora_add_clip`, `filmora_add_audio`, `filmora_add_image` |
 | add a Filmora title, filter or effect | `filmora_add_item` (names from `filmora_list_catalog`) |
 | change or remove a transition | `filmora_set_transition` |
+| make a clip louder or quieter, or denoise it | `filmora_set_audio` (dB; music under a voice sits around -20) |
+| resize, move, rotate, fade or blend a clip | `filmora_set_look` |
+| slow zoom, pan, spin or fade over time | `filmora_set_keyframes` (points are `[seconds from clip start, value]`) |
+| add a reverb or other audio effect | `filmora_add_audio_effect` |
+| add a motion animation | `filmora_set_animation` |
 
 A transition is stored on the clip to the **left** of the cut and borrows trimmed
 frames from both sides, so changing it never changes the timeline's length.
@@ -42,7 +47,7 @@ catalog by name.
 
 ## Building a whole video
 
-Write one spec file (see `examples/sample-video.json`), then:
+Write one spec file (see `examples/are-you-okay.json`), then:
 
 ```
 python factory/timing.py voice.wav --lines lines.txt   # caption windows that sit on the voice
@@ -58,10 +63,20 @@ The build needs a `base.wfp`: any project saved by Filmora that holds one video
 clip with sound. The clip is used as the pattern for new clips and is removed
 from the finished timeline.
 
-Run `filmora_check_project` before handing a project to anyone.
+## Rules that are checked, not suggested
+
+- Never two captions on screen at once.
+- At most two lines, about 20 characters a line.
+- A caption starts 0.15 s before its voice line and holds 0.35 s after it.
+- No scene change while a caption is on screen, transition window included.
+- Never move a caption off its voice to make room for a cut; move the cut.
+
+`docs/video-rules.md` has the rest, including the music levels and the file
+naming. Run `filmora_check_project` before handing a project to anyone.
 
 ## Known gaps
 
-Keyframes, speed changes, clip volume and fades, crop and zoom, and Filmora's
-Stylize presets are not written. Fades in the render are done by ffmpeg, so a
-music clip can have a fade in the MP4 but no fade handles in the timeline.
+Speed changes, audio fade handles, crop, eased (curved) keyframes and Filmora's
+Stylize presets are not written. Keyframes move in straight lines. `render.py`
+does not yet draw keyframes, blend modes or audio effects, so use those in the
+`.wfp` and export from Filmora when a video depends on them.
